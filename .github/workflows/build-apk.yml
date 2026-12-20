@@ -8,9 +8,7 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: ./meizuisland
+    # working-directory removed - using repo root
 
     steps:
       - name: Checkout repository
