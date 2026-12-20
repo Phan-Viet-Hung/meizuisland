@@ -41,7 +41,7 @@ jobs:
 
       - name: Build APK with apktool
         run: |
-          ~/.local/bin/apktool b apktool-project -o unsigned.apk
+          ~/.local/bin/apktool b . -o unsigned.apk
 
       - name: Zipalign
         run: |
