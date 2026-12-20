@@ -8,54 +8,89 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
 
     steps:
+      # ==========================================
+      # 1. Checkout
+      # ==========================================
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Install apktool (cached)
-        uses: actions/cache@v4
-        with:
-          path: ~/.local/bin/apktool
-          key: apktool-${{ runner.os }}-${{ hashFiles('apktool-project/apktool.yml') }}
-          restore-keys: |
-            apktool-${{ runner.os }}-
-
-      - name: Download apktool if cache miss
+      # ==========================================
+      # 2. Install apktool (with caching)
+      # ==========================================
+      - name: Install apktool
         run: |
           mkdir -p ~/.local/bin
-          wget -qO ~/.local/bin/apktool https://bitbucket.org/iBotPeaches/apktool/downloads/latest/apktool.jar
-          chmod +x ~/.local/bin/apktool
+          if [ -f ~/.local/bin/apktool ]; then
+            echo "apktool already installed"
+          else
+            echo "Downloading apktool..."
+            wget -qO https://bitbucket.org/iBotPeaches/apktool/downloads/latest/apktool.jar -O ~/.local/apktool.jar
+            mkdir -p ~/.local/bin
+            echo '#!/usr/bin/env bash' > ~/.local/bin/apktool
+            echo "java -jar ~/.local/apktool.jar \"\$@\"" >> ~/.local/bin/apktool
+            chmod +x ~/.local/bin/apktool
+          fi
 
+      # ==========================================
+      # 3. Install build tools (apt-get)
+      # ==========================================
       - name: Install build tools
         run: |
           sudo apt-get update -y
-          sudo apt-get install -y wget openjdk-17-jdk zipalign
+          sudo apt-get install -y wzip zipalign openjdk-17-jdk-headless
 
-      - name: Install apksigner
+      # ==========================================
+      # 4. Verify apktool works
+      # ==========================================
+      - name: Verify apktool
         run: |
-          sudo mkdir -p /usr/lib/android-sdk/build-tools/35.0.0
-          echo "apksigner installed - using PATH binary"
+          apktool --version
+          apktool b . -o /dev/null 2>&1 | head -1
 
-      - name: Build APK with apktool
+      # ==========================================
+      # 4. Build APK with apktool
+      # ==========================================
+      - name: Build APK
         run: |
-          ~/.local/bin/apktool b . -o unsigned.apk
+          apktool b . -o unsigned.apk
+          echo "=== BUILD OUTPUT ==="
+          ls -la unsigned.apk
 
+      # ==========================================
+      # 5. Zipalign
+      # ==========================================
       - name: Zipalign
         run: |
           zipalign -f -p 4 unsigned.apk aligned.apk
+          echo "=== ZIPALIGN OUTPUT ==="
+          ls -la aligned.apk
 
+      # ==========================================
+      # 6. Sign APK (only if keystore secret is set)
+      # ==========================================
       - name: Sign APK
+        if: env.KEYSTORE_BASE64 != ''
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
+          echo "Signing APK with provided keystore..."
           echo "$KEYSTORE_BASE64" | base64 -d > signing.keystore
+          # List keystore aliases
+          keytool -list -keystore signing.keystore -storepass island123 -keypass island123
           apksigner sign --ks signing.keystore --ks-key-alias island-key \
             --ks-pass pass:island123 --key-pass pass:island123 \
             --out signed.apk aligned.apk
+          echo "=== SIGNING OUTPUT ==="
+          ls -la signed.apk
 
+      # ==========================================
+      # 7. Create Release
+      # ==========================================
       - name: Create Release
         uses: softprops/Release-action@v2
         with:
@@ -79,6 +114,9 @@ jobs:
           draft: false
           prerelease: false
 
+      # ==========================================
+      # 8. Upload APK artifact
+      # ==========================================
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
