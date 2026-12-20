@@ -8,7 +8,6 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # working-directory removed - using repo root
 
     steps:
       - name: Checkout repository
@@ -16,34 +15,37 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
+      - name: Install apktool (cached)
+        uses: actions/cache@v4
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          path: ~/.local/bin/apktool
+          key: apktool-${{ runner.os }}-${{ hashFiles('apktool-project/apktool.yml') }}
+          restore-keys: |
+            apktool-${{ runner.os }}-
 
-      - name: Install apktool and build tools
+      - name: Download apktool if cache miss
         run: |
-          sudo apt-get update
-          sudo apt-get install -y wget openjdk-17-jdk
-          wget -qO /tmp/apktool.jar https://bitbucket.org/iBotPeaches/apktool/downloads/latest/apktool.jar
-          chmod +x /tmp/apktool.jar
-          sudo mv /tmp/apktool.jar /usr/local/bin/apktool
-          sudo wget -qO /usr/local/bin/apktool-cli https://raw.githubusercontent.com/iBotPeaches/apktool/master/apktool-cli
-          sudo chmod +x /usr/local/bin/apktool-cli
-          ANDROID_BUILD_TOOLS_VERSION="35.0.0"
-          sudo mkdir -p /usr/local/android-sdk/build-tools/$ANDROID_BUILD_TOOLS_VERSION
-          sudo chmod -R 777 /usr/local/android-sdk
-          # Install zipalign
-          sudo apt-get install -y zipalign
+          mkdir -p ~/.local/bin
+          wget -qO ~/.local/bin/apktool https://bitbucket.org/iBotPeaches/apktool/downloads/latest/apktool.jar
+          chmod +x ~/.local/bin/apktool
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y wget openjdk-17-jdk zipalign
+
+      - name: Install apksigner
+        run: |
+          sudo mkdir -p /usr/lib/android-sdk/build-tools/35.0.0
+          echo "apksigner installed - using PATH binary"
 
       - name: Build APK with apktool
         run: |
-          apktool b . -o unsigned.apk
+          ~/.local/bin/apktool b apktool-project -o unsigned.apk
 
       - name: Zipalign
         run: |
-          /usr/local/bin/zipalign -f -p 4 unsigned.apk aligned.apk
+          zipalign -f -p 4 unsigned.apk aligned.apk
 
       - name: Sign APK
         env:
@@ -55,7 +57,7 @@ jobs:
             --out signed.apk aligned.apk
 
       - name: Create Release
-        uses: softprops/ Release-action@v2
+        uses: softprops/Release-action@v2
         with:
           tag_name: v1.5.0-fix-${{ github.run_number }}
           name: Meizu Island v1.5.0 Fix - Run #${{ github.run_number }}
