@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#ff080e20</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:fontFamily">@font/google_sans_flex</item>
+        <item name="android:colorAccent">#ff67ddf1</item>
+        <item name="android:navigationBarColor">#ff080e20</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="GlassSheetAnimation">
+        <item name="android:windowEnterAnimation">@anim/sheet_in</item>
+        <item name="android:windowExitAnimation">@anim/sheet_out</item>
+    </style>
+    <style name="GlassSheetLightTheme" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:textColorPrimary">#ff0f172a</item>
+        <item name="android:textColorSecondary">#ff64748b</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:fontFamily">@font/google_sans_flex</item>
+        <item name="android:colorAccent">#ff007aff</item>
+    </style>
+    <style name="GlassSheetTheme" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:textColorPrimary">#fff8fafc</item>
+        <item name="android:textColorSecondary">#ff94a3b8</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:fontFamily">@font/google_sans_flex</item>
+        <item name="android:colorAccent">#ff38bdf8</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+    <style name="LightTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:fontFamily">@font/google_sans_flex</item>
+        <item name="android:colorAccent">#ff347af3</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+    <style name="MeizuVoiceBridgeTheme" parent="@android:style/Theme.Material.Light.Dialog.NoActionBar">
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowMinWidthMajor">0.0dip</item>
+        <item name="android:windowMinWidthMinor">0.0dip</item>
+        <item name="android:windowCloseOnTouchOutside">false</item>
+    </style>
+</resources>
