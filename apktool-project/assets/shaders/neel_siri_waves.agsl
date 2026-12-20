@@ -1,0 +1,125 @@
+// MIT neeldedkawala/ios-siri-animation 801ac85; native port of fragment wave block.
+uniform float2 origin;uniform float2 size;uniform float time;uniform float reveal;uniform float intro;uniform float energy;uniform float opacity;
+uniform float3 c0;uniform float3 c1;uniform float3 c2;uniform float3 c3;
+const int activeWaves=4;
+const float PI=3.14159265359;
+            float sdBulbousSquircle(float2 p, float2 dim, float topArch, float botArch) {
+                float2 np = p / dim;
+
+                float yWeight = smoothstep(-dim.y * 0.35, dim.y * 0.35, p.y);
+                float archTop = 1.0 - (np.x * np.x) * 0.45 * topArch;
+                float archBot = 1.0 - (np.x * np.x) * 0.70 * botArch;
+                float arch = mix(archTop, archBot, yWeight);
+
+                float2 scaledP = p;
+                scaledP.y /= max(arch, 0.15);
+
+                float px = abs(scaledP.x) / max(dim.x, 0.1);
+                float py = abs(scaledP.y) / max(dim.y, 0.1);
+                float exponent = 2.4; 
+
+                float dist = pow(pow(px, exponent) + pow(py, exponent), 1.0 / exponent) - 1.0;
+                return dist * min(dim.x, dim.y);
+            }
+
+float sourceDistance(float2 p){return sdBulbousSquircle(p,float2(53.,size.y*53./size.x),.01,0.);}
+float2 sourceNormal(float2 p){float h=.50;float2 k=float2(1.,-1.);float2 g=k.xy*sourceDistance(p+k.xy*h)+k.yy*sourceDistance(p+k.yy*h)+k.yx*sourceDistance(p+k.yx*h)+k.xx*sourceDistance(p+k.xx*h);return dot(g,g)<.00000001?float2(0.,1.):normalize(g);}
+half4 main(float2 xy){
+ float2 p=(xy-origin-size*.5)*(106./size.x);float currentW=53.;
+ float u_time=time;float u_progress=1.;float u_waveIntro=intro;float u_introStartAmp=.20;
+ float u_waveEdgeBand=4.5;float u_wavePower=1.55;float u_waveDispersion=15.;float u_waveRefract=6.30;
+ float spindleWidth=2.30;float pinTaper=2.8;float edgeFade=.42;float xScale=1.6;
+ float yScale=.110*(1.+energy*.22);float phaseDistance=-4.1;float lineThickness=.056;
+ float glowFalloff=1.5;float fillOpacity=1.;float hotCoreThreshold=7.20;float hotCoreIntensity=3.20;
+ float distFromBorder=max(0.,-sourceDistance(p));
+ float2 norm2D=sourceNormal(p);
+ float3 uColors[6];uColors[0]=c0;uColors[1]=c1;uColors[2]=c2;uColors[3]=c3;uColors[4]=c0;uColors[5]=c1;
+                    float ampWeights[6];
+                    ampWeights[0] = 1.30;
+                    ampWeights[1] = 0.70;
+                    ampWeights[2] = 1.22;
+                    ampWeights[3] = 0.72;
+                    ampWeights[4] = 0.60;
+                    ampWeights[5] = 0.60;
+
+                    float thickWeights[6];
+                    thickWeights[0] = 1.35;
+                    thickWeights[1] = 0.72;
+                    thickWeights[2] = 1.30;
+                    thickWeights[3] = 0.75;
+                    thickWeights[4] = 0.60;
+                    thickWeights[5] = 0.60;
+
+                    float phWeights[6];
+                    phWeights[0] = 0.00;
+                    phWeights[1] = 0.38;
+                    phWeights[2] = 0.75;
+                    phWeights[3] = 1.15;
+                    phWeights[4] = 1.50;
+                    phWeights[5] = 1.85;
+
+                    float3 waveAccum = float3(0.0);
+                    float totalDensity = 0.0;
+                    float waveIntersectCount = 0.0;
+
+                    float edgeZone = clamp(1.0 - (distFromBorder / max(u_waveEdgeBand, 1.0)), 0.0, 1.0);
+                    float edgeMask = pow(edgeZone, u_wavePower);
+
+                    for (int i = 0; i < 6; i++) {
+                        if (i >= 4) break;
+
+                        float numW = max(float(activeWaves - 1), 1.0);
+                        float staggerStart = (float(i) / numW) * 0.42; 
+                        float staggerDuration = 0.58;
+                        float rawWaveProg = clamp((u_waveIntro - staggerStart) / staggerDuration, 0.0, 1.0);
+                        float waveProgress = rawWaveProg * rawWaveProg * (3.0 - 2.0 * rawWaveProg);
+
+                        float dispersionOffset = (float(i) - 1.5) * (u_waveDispersion * 0.25);
+                        float waveDispMag = (edgeZone * u_waveRefract * 4.0) + (dispersionOffset * edgeMask);
+
+                        float2 waveOffset = norm2D * (waveDispMag * edgeMask * u_progress);
+                        float2 pWave = p - waveOffset;
+
+                        float2 wp = float2(pWave.x, pWave.y + 0.5 * u_progress) / currentW;
+                        float nx = (wp.x / spindleWidth) + 0.5;
+
+                        if (nx > 0.0 && nx < 1.0) {
+                            float envelope = pow(sin(nx * PI), pinTaper);
+                            float eFade = max(edgeFade, 0.001);
+                            float fadeMask = smoothstep(0.0, eFade, nx) * smoothstep(1.0, 1.0 - eFade, nx);
+
+                            float baseAngle = wp.x * xScale;
+                            float dynamicHarmonic = 1.0 + 0.12 * sin(u_time * 1.5 + float(i) * 1.3);
+                            float targetAmp = ampWeights[i] * dynamicHarmonic;
+
+                            float currentYScale = yScale * envelope;
+                            float amp = mix(u_introStartAmp, targetAmp, waveProgress) * currentYScale;
+                            float ph = phaseDistance * phWeights[i] * waveProgress;
+
+                            float waveY = sin(baseAngle + u_time + ph) * amp;
+                            float dist = abs(wp.y + waveY);
+
+                            float targetThickMult = thickWeights[i];
+                            float thickMult = mix(1.0, targetThickMult, waveProgress);
+                            float currentThickness = lineThickness * envelope * thickMult;
+
+                            float w = pow(clamp(currentThickness / (dist + currentThickness * 0.32), 0.0, 1.0), glowFalloff);
+                            w *= fillOpacity;
+
+                            waveAccum += w * uColors[i] * fadeMask;
+                            totalDensity += w * fadeMask;
+                            
+                            waveIntersectCount += smoothstep(currentThickness * 2.2, 0.0, dist);
+                        }
+                    }
+
+                    if (totalDensity > hotCoreThreshold && waveIntersectCount >= 2.6) {
+                        float whiteFactor = smoothstep(hotCoreThreshold, hotCoreThreshold + 3.0, totalDensity);
+                        waveAccum = mix(waveAccum, float3(1.0) * hotCoreIntensity, whiteFactor * 0.85);
+                    }
+
+
+ float3 rgb=clamp(waveAccum*1.15*reveal,0.,1.);
+ float a=max(rgb.r,max(rgb.g,rgb.b));
+ return half4(rgb,a)*half(opacity);
+}

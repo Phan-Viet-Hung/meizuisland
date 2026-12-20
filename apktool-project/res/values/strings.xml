@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">Meizu Island dùng trợ năng cho các cử chỉ bạn cấu hình: bảng thông báo, cài đặt nhanh, khóa, ứng dụng gần đây, menu nguồn và chụp màn hình. Dịch vụ nhận diện cửa sổ đang mở để cập nhật Đảo. Nếu bật hiệu ứng Hút app lên Đảo trên Android 14+, ảnh cửa sổ đủ điều kiện chỉ được giữ tạm trong bộ nhớ để vẽ chuyển động.</string>
+    <string name="androidx_startup">androidx.startup</string>
+    <string name="app_name">Meizu Island</string>
+    <string name="default_popup_window_title">Pop-Up Window</string>
+    <string name="in_progress">In progress</string>
+    <string name="indeterminate">Partially checked</string>
+    <string name="not_selected">Not selected</string>
+    <string name="selected">Selected</string>
+    <string name="state_empty">Empty</string>
+    <string name="state_off">Off</string>
+    <string name="state_on">On</string>
+    <string name="switch_role">Switch</string>
+    <string name="tab">Tab</string>
+    <string name="template_percent">%1$d percent.</string>
+</resources>

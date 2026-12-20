@@ -1,0 +1,427 @@
+uniform shader content;
+uniform float uDensity;
+uniform float uAlpha;
+uniform float4 uIsland;
+uniform float4 uDrop;
+uniform float4 uForm;
+uniform float4 uAmps;
+uniform float4 uPhases;
+uniform float4 uLight;
+uniform float4 uExtra;
+uniform float4 uGlass;
+uniform float4 uSize;
+uniform float4 uHole;
+uniform float4 uHoleStyle;
+uniform float4 uOptics; // blur dp, fullscreen, refraction depth dp, reserved
+uniform float uShelfLight;
+uniform float uHasBackdrop;
+// ── Look ────────────────────────────────────────────────────
+
+const float kGlass = 0.96;          // thick glass darkens what it shows a touch…
+const float kVeil = 0.006;           // …and lays a little milk over it
+const float3 kInkColour = float3(0.012, 0.014, 0.018);   // the island reads as blacker
+const float2 kKeyLight = float2(-0.53, -0.85);           // where the glint comes from (up, left)
+
+// ── Shape ───────────────────────────────────────────────────
+
+// A small weighted footprint is shared by bitmap and recorded backdrops.
+// Only transmitted glass samples it; opaque ink never pays for these lookups.
+float3 sgBackdrop(float2 point) {
+    float2 at = point * uDensity;
+    float b = uOptics.x * uDensity;
+    if (b < 0.1) return float3(content.eval(at).rgb);
+    float3 sum = float3(content.eval(at).rgb) * 4.0;
+    sum += float3(content.eval(at + float2(b, 0)).rgb) * 2.0;
+    sum += float3(content.eval(at - float2(b, 0)).rgb) * 2.0;
+    sum += float3(content.eval(at + float2(0, b)).rgb) * 2.0;
+    sum += float3(content.eval(at - float2(0, b)).rgb) * 2.0;
+    sum += float3(content.eval(at + float2(b, b)).rgb);
+    sum += float3(content.eval(at + float2(b, -b)).rgb);
+    sum += float3(content.eval(at + float2(-b, b)).rgb);
+    sum += float3(content.eval(at - float2(b, b)).rgb);
+    return sum * 0.0625;
+}
+// Optical sampler restored from Meizu Island build 119.
+float circleMap(float x) {
+    float t = clamp(x, 0.0, 1.0);
+    return 1.0 - sqrt(max(0.0, 1.0 - t * t));
+}
+float2 safeNormalize(float2 v) {
+    return length(v) > 0.0001 ? normalize(v) : float2(0.0);
+}
+float3 sgGlass(float2 point, float depth, float2 normal, float card) {
+    float2 halfSize = uDrop.zw;
+    float top = uDrop.y - halfSize.y;
+    float bottom = uDrop.y + halfSize.y;
+    float glassStart = (uDrop.y + uLight.z - top) / max(2.0 * halfSize.y, 1.0);
+    float glassTop = mix(top, top + 2.0 * halfSize.y * max(0.0, glassStart - 0.06), card);
+    float2 center = float2(uDrop.x, (glassTop + bottom) * 0.5);
+    float2 extent = float2(halfSize.x, max((bottom - glassTop) * 0.5, 18.0));
+    float rimEdge = clamp(1.0 - depth / 28.0, 0.0, 0.999);
+    float rimCurve = circleMap(rimEdge);
+    float domeSpan = max(min(extent.x, min(extent.y, 56.0)), 1.0);
+    float domeEdge = clamp((1.0 - depth / domeSpan - 0.12) / 0.88, 0.0, 0.999);
+    float domeCurve = circleMap(domeEdge);
+    float curve = clamp(rimCurve + domeCurve * (0.42 + 0.48 * 0.25), 0.0, 0.999);
+    float2 radial = (point - center) / max(extent, float2(1.0));
+    float2 grad = safeNormalize(normal + (0.25 + 0.32) * safeNormalize(radial));
+    float displacement = curve * uOptics.z;
+    float limit = mix(min(18.0, min(halfSize.x, halfSize.y) * 0.25), 4.0, card);
+    displacement /= 1.0 + displacement / max(1.0, limit);
+    float2 at = point - grad * displacement;
+    float2 spectral = -displacement * grad * uGlass.z
+        * ((point.x - center.x) * (point.y - center.y) / max(extent.x * extent.y, 1.0));
+    float3 red = sgBackdrop(at + spectral);
+    float3 orange = sgBackdrop(at + spectral * (2.0 / 3.0));
+    float3 yellow = sgBackdrop(at + spectral / 3.0);
+    float3 green = sgBackdrop(at);
+    float3 cyan = sgBackdrop(at - spectral / 3.0);
+    float3 blue = sgBackdrop(at - spectral * (2.0 / 3.0));
+    float3 violet = sgBackdrop(at - spectral);
+    float3 rgb = float3(red.r / 3.5 + orange.r / 3.5 + yellow.r / 3.5 + violet.r / 7.0,
+        orange.g / 7.0 + yellow.g / 3.5 + green.g / 3.5 + cyan.g / 3.5,
+        cyan.b / 3.0 + blue.b / 3.0 + violet.b / 3.0);
+    float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float saturation = 1.0 + 0.35 * 0.65 * curve * step(0.001, uOptics.z);
+    return clamp(mix(float3(luma), rgb, saturation), 0.0, 1.0);
+}
+
+float sgSq(float x) { return x * x; }
+
+/// A pill: a rounded rect whose ends are fully round, like the island.
+float sgPill(float2 p, float4 r) {
+    float2 h = r.zw * 0.5;
+    float2 c = r.xy + h;
+    float rad = min(h.x, h.y);
+    float2 q = abs(p - c) - (h - rad);
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad;
+}
+
+/// |x/a|^n + |y/b|^n = 1 as an approximate signed distance: the implicit
+/// value over its gradient, exact on the edge and close near it.
+float sgBead(float2 p, float4 drop, float n) {
+    float2 q = max(abs(p - drop.xy) / drop.zw, float2(1e-4));
+    float2 qn = pow(q, float2(n));
+    float s = qn.x + qn.y;
+    float r = pow(s, 1.0 / n);
+    float2 g = pow(s, 1.0 / n - 1.0) * (qn / q) / drop.zw;
+    return (r - 1.0) / max(length(g), 1e-5);
+}
+
+/// Polynomial smooth minimum: the liquid neck between island and bead.
+float sgSmin(float a, float b, float k) {
+    float h = max(k - abs(a - b), 0.0) / max(k, 1e-4);
+    return min(a, b) - h * h * k * 0.25;
+}
+
+/// A rounded rect round the bead's centre and half size: the drop grown
+/// to hold a caption, its corners parallel to the screen's.
+float sgCard(float2 p, float4 drop, float radius) {
+    float r = min(radius, min(drop.z, drop.w));
+    float2 q = abs(p - drop.xy) - drop.zw + r;
+    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+}
+
+/// The island and the bead, joined by the neck. With a caption the bead
+/// turns into a rounded rect (`card` 0…1 of the way).
+float sgShape(float2 p, float4 island, float4 drop, float n, float neck, float card, float radius) {
+    float bead = sgBead(p, drop, n);
+    if (card > 0.0) bead = mix(bead, sgCard(p, drop, radius), card);
+    return sgSmin(sgPill(p, island), bead, neck);
+}
+
+// ── Voice ───────────────────────────────────────────────────
+
+/// The bell every strand lives under: zero at the bead's sides.
+float sgEnvelope(float x) {
+    float u = saturate(1.0 - x * x);
+    return u * sqrt(sqrt(u));
+}
+
+struct SGStrands {
+    float3 f;   // signed strand heights (pt)
+    float3 c;   // centre line of each lobe (pt): each leans on another strand
+};
+
+SGStrands sgStrands(float x, float4 amps, float4 phases) {
+    float env = sgEnvelope(x);
+    SGStrands s = SGStrands(float3(0.0), float3(0.0));
+    s.f = float3(amps.x * sin(0.90 * 3.141592653589793 * x + phases.x),
+                 amps.y * sin(1.30 * 3.141592653589793 * x + phases.y),
+                 amps.z * sin(1.75 * 3.141592653589793 * x + phases.z)) * env;
+    s.c = float3(0.55 * s.f.y, 0.50 * s.f.z, 0.45 * s.f.x);
+    return s;
+}
+
+/// Each lobe's light at height y over the waterline: a lens of light
+/// between the strand and its mirror, crisp-edged so the prism can split its
+/// edges into clean bands of colour, translucent inside and a little
+/// brighter along its middle. The second and third strands are fainter.
+float3 sgLobes(float y, SGStrands s, float edgeWidth, float fill) {
+    float3 a = abs(s.f);
+    float3 dy = abs(y - s.c);
+    float3 thick = smoothstep(0.6, 7.0, a);
+    float3 inside = 1.0 - smoothstep(a - edgeWidth, a + edgeWidth, dy);
+    float3 r = dy / (a + edgeWidth);
+    // A rounded cross section changes the light across the ribbon's thickness.
+    // This is a luminous volume, rather than a uniform stroke with a glow.
+    float3 dome = sqrt(max(float3(0.0), 1.0 - r * r));
+    float3 body = inside * (0.24 + 0.42 * dome) * (0.62 + 0.38 * thick);
+    return body * fill * float3(1.0, 0.72, 0.52);
+}
+
+// ── Painting over the glass ─────────────────────────────────
+
+/// What the drop lays over its glass: premultiplied colour, and how much
+/// of the glass beneath it hides.
+struct SGLayer {
+    float3 rgb;
+    float a;
+};
+
+/// Everything beneath, glass included, comes through `k` times as bright.
+void sgDim(inout SGLayer l, float k) {
+    l.rgb *= k;
+    l.a = 1.0 - (1.0 - l.a) * k;
+}
+
+/// Paints colour `c` over everything beneath with opacity `m`.
+void sgPaint(inout SGLayer l, float3 c, float m) {
+    l.rgb = mix(l.rgb, c, m);
+    l.a = mix(l.a, 1.0, m);
+}
+
+/// Adds light on top of whatever shows.
+void sgGlow(inout SGLayer l, float3 c) {
+    l.rgb += c;
+}
+
+// ── The effect ──────────────────────────────────────────────
+
+half4 main(float2 coord) {
+    float4 island = uIsland, drop = uDrop, form = uForm, amps = uAmps;
+    float4 phases = uPhases, light = uLight, extra = uExtra;
+    float2 position = coord / uDensity;
+    float presence = form.y;
+    if (presence <= 0.001) return half4(0.0);
+
+    float n = form.x;
+    float neck = form.z;
+    float time = form.w;
+
+    // The drop is designed at the size it has under the island (170 x 126
+    // pt); `scale` shows it bigger, as an orb, by working in that design
+    // space around its centre.
+    float S = max(extra.z, 0.01);
+    float2 q = drop.xy + (position - drop.xy) / S;
+
+    float card = light.w;
+    float radius = uSize.z;
+    float d = sgShape(q, island, drop, n, neck, card, radius);
+    float aa = 0.42 / S;                   // a little over one pixel
+    if (d > aa) return half4(0.0);
+    float inside = 1.0 - smoothstep(-aa, aa, d);
+
+    // Outward normal from the field.
+    const float e = 0.6;
+    float2 grad = float2(
+        sgShape(q + float2(e, 0), island, drop, n, neck, card, radius) -
+        sgShape(q - float2(e, 0), island, drop, n, neck, card, radius),
+        sgShape(q + float2(0, e), island, drop, n, neck, card, radius) -
+        sgShape(q - float2(0, e), island, drop, n, neck, card, radius));
+    float2 nrm = grad / max(length(grad), 1e-5);
+    float depth = max(-d, 0.0);
+    float under = smoothstep(-0.15, 0.85, nrm.y);   // 1 along the bottom
+
+    // ── The glass itself: the backdrop, bent along the outline. Near the rim
+    // the surface tilts, so the view through it shifts inward (a lens); the
+    // three colour channels bend by slightly different amounts.
+    float2 ell = (q - drop.xy) / max(drop.zw, float2(1.0));
+    float shellZ = sqrt(max(0.001, 1.0 - dot(ell, ell)));
+    float3 shellNormal = normalize(float3(ell * 0.85, shellZ));
+    float full = saturate(uOptics.y);
+    inside = mix(inside, 1.0, full);
+    float cover0 = inside * smoothstep(0.0, 0.08, presence);
+    if (extra.y > 0.5) return half4(half3(sgGlass(position, depth * S, nrm, card) * cover0), half(cover0));
+
+    // ── Glass: thick, a touch darker than what it shows, a little milky.
+    // On a light backdrop it is darker still, so the glass shows.
+    float onWhite = extra.w;
+    SGLayer l = SGLayer(float3(0.0), 0.0);
+    sgDim(l, mix(kGlass, 0.84, onWhite));
+    // A caption's glass is smoked, so the words read over any wallpaper.
+    sgDim(l, mix(1.0, 0.78, card));
+    sgGlow(l, float3(kVeil));
+
+    // ── Where the voice lives ──────────────────────────────
+    float level = amps.w;
+    float ignite = light.x;
+    float think = light.y;
+    float span = drop.z * 1.02;
+    float x = (q.x - drop.x) / span;
+    float y = q.y - (drop.y + light.z);
+    float env = sgEnvelope(x);
+
+    // ── Ink: the island's black, fading out round the waterline ─
+    // Solid ~22 pt above the line; at the line it drops to about half, holds
+    // there a few points, then thins away to nothing ~45 pt below.
+    float ink = y < 0.0
+        ? mix(0.53, 1.0, 1.0 - smoothstep(-22.0, 0.0, y))
+        : 0.53 * (1.0 - smoothstep(2.0, 32.0, y));
+    // Grown to hold a caption (iOS 27's Siri), the waterline sits near the
+    // foot and the fade above it runs the whole way up behind the words:
+    // the island's black at the top, thinning to the glass at the bottom,
+    // with only the rim's lens clear.
+    float fade = max(uSize.w, 22.0);
+    float inkCard = y < 0.0
+        ? mix(0.45, 1.0, 1.0 - smoothstep(-fade, 0.0, y))
+        : 0.45 * (1.0 - smoothstep(2.0, 26.0, y));
+    ink = mix(ink, inkCard, card);
+    // The rim shades from clear glass at the edge into the ink: a hairline
+    // at the top, widening to a broad soft gradient toward the waterline,
+    // where the sides bend in the light round them. The very edge stays
+    // clear all the way round, so the glass reads as a shell.
+    float rise = smoothstep(mix(-38.0, -fade, card), 0.0, y);
+    float rimWidth = mix(mix(3.5, 24.0, rise * rise), mix(1.5, 9.0, rise * rise), card);
+    ink *= mix(mix(0.12, 1.0, smoothstep(0.0, rimWidth, depth)), 1.0, full);
+    // A bead still coming out of the island is all ink; the glass clears
+    // as it reaches full size.
+    ink = mix(1.0, ink, smoothstep(0.7, 1.0, extra.x));
+    sgPaint(l, kInkColour, ink * presence);
+
+    // Ellipsoid surface normal: the center faces the viewer; the sides turn
+    // away. Reflection and absorption follow that normal while the backdrop
+    // still comes from the bounded captured-frame lens above.
+    float bowl = smoothstep(-0.02, 0.48, ell.y) * smoothstep(0.0, 7.0, depth) * (1.0 - card) * presence;
+    float grazing = pow(1.0 - saturate(shellNormal.z), 2.0);
+    sgDim(l, 1.0 - 0.10 * grazing * bowl);
+    float reflection = pow(saturate(dot(shellNormal, normalize(float3(-0.3, 0.65, 0.7)))), 14.0);
+    sgGlow(l, float3(0.90, 0.95, 1.0) * reflection * 0.12 * bowl);
+
+    // Under the line: the ink's surface, faintly lit down to an arc that
+    // dips mid-drop, with a soft shadow along the arc.
+    float arc = 5.0 + 15.0 * env;
+    float lit = smoothstep(-1.0, 2.0, y) * (1.0 - smoothstep(arc - 3.0, arc + 0.5, y));
+    sgPaint(l, float3(0.95, 0.95, 0.97), lit * (0.05 + 0.12 * level) * ignite * presence);
+    float shadow = exp(-sgSq((y - arc - 1.5) / 4.0)) + 0.5 * smoothstep(arc, arc + 2.0, y) * exp(-max(y - arc, 0.0) / 10.0);
+    sgDim(l, 1.0 - 0.12 * shadow * (1.0 - smoothstep(0.5, 1.02, abs(x))) * presence * (1.0 - card));
+    // Light from the line gathers in the foot of the drop, mid-way across.
+    float footT = saturate((y - 4.0) / max(drop.w * 0.92 - 4.0, 1.0));
+    float footGlow = smoothstep(0.0, 1.0, footT) * exp(-sgSq(x / 0.62));
+    sgGlow(l, float3(footGlow * (0.025 + 0.03 * level) * ignite * presence));
+
+    // ── The voice ──────────────────────────────────────────
+    // The line grows out from the middle as the drop wakes, and its tails
+    // run all the way to the rim.
+    float reach = ignite * 1.15;
+    float grow = 1.0 - smoothstep(reach - 0.3, reach, abs(x));
+    float gather = mix(1.0, 1.8, think);          // thinking draws the light in
+    float taper = pow(sgEnvelope(x * gather), 0.6) * grow * ignite * smoothstep(0.0, 13.0, depth);
+    float reachY = amps.x + amps.y + amps.z + 30.0;
+    if (taper > 0.001 && abs(y) < reachY) {
+        SGStrands s = sgStrands(x * gather, amps, phases);
+        float3 a = abs(s.f);
+
+        // A soft halo lights the ink around the lobes, cooler above them.
+        float3 outside = max(abs(y - s.c) - a, 0.0);
+        float haloWidth = 6.0 + 4.0 * level;
+        float3 h3 = exp(-outside / haloWidth);
+        float halo = (h3.x + h3.y + h3.z) / 3.0 * (0.08 + 0.20 * level) * taper;
+        sgGlow(l, halo * (y < 0.0 ? float3(0.42, 0.48, 0.60) : float3(0.95, 0.93, 0.92)));
+
+        float edgeWidth = 0.9 + 0.75 * level;
+        float pan = sin(phases.w * 0.75 + 1.95 * x);
+        float cross = pan * env * (0.9 + 5.6 * level);
+        s.c += float3(-cross, cross, 0.32 * cross);
+        float spread = env * (1.55 + 5.6 * level);
+
+        // Give each curved surface its own warm or cool fringe. Highlights
+        // add in the overlap and retain color where the ribbons separate.
+        float3 warm = sgLobes(y + spread, s, edgeWidth, 1.0);
+        float3 cool = sgLobes(y - spread, s, edgeWidth, 1.0);
+        float3 center = sgLobes(y, s, edgeWidth, 1.0);
+        float3 gold = float3(1.0, 0.58, 0.24);
+        float3 cyan = float3(0.07, 0.69, 1.0);
+        float3 blue = float3(0.16, 0.28, 1.0);
+        float3 coral = float3(1.0, 0.14, 0.07);
+        float3 warmTint = mix(gold, coral, 0.35 + 0.35 * pan);
+        float spectrumPhase = 0.5 + 0.5 * sin(phases.w * 0.66);
+        float3 jade = float3(0.10, 0.96, 0.48);
+        float3 coolTint = mix(blue, cyan, 0.5 + 0.5 * pan);
+        coolTint = mix(coolTint, jade, 0.55 * spectrumPhase);
+        float warmBody = max(warm.x * 1.17, warm.z * 0.98);
+        float coolBody = max(cool.y * 1.30, cool.z * 1.12);
+        float dominant = max(warmBody, coolBody);
+        float balance = warmBody / max(0.001, warmBody + coolBody);
+        float3 beam = mix(coolTint, warmTint, smoothstep(0.32, 0.68, balance)) * dominant;
+        float crossing = min(warmBody, coolBody);
+        float core = exp(-sgSq(x / 0.64) - sgSq((y - s.c.z) / (0.72 + 0.85 * level)));
+        float3 pearl = float3(1.0, 0.97, 0.91);
+        // Recess the glass immediately behind the light. Its brightest
+        // overlap is a narrow white highlight; broad lobes keep their tint.
+        float strength = taper * (1.0 - think);
+        sgDim(l, 1.0 - smoothstep(0.0, 0.7, dominant) * strength * (0.42 + 0.25 * level));
+        sgGlow(l, (beam * (0.94 + 0.32 * level)
+            + (core * 0.78 + crossing * center.z * 0.24) * pearl) * strength);
+    }
+
+    // Three small pulses replace the listening spectrum while the reply is pending.
+    if (think > 0.001) {
+        float dots = 0.0;
+        for (int i = -1; i <= 1; i++) {
+            float2 d = float2(x * span - float(i) * 8.0, y);
+            dots += exp(-dot(d, d) / 5.0) * (0.68 + 0.32 * sin(time * 5.5 - float(i)));
+        }
+        sgGlow(l, float3(dots * think * ignite * presence));
+    }
+
+    // On a light backdrop, the rim shades inward so the silhouette reads.
+    sgDim(l, 1.0 - onWhite * 0.22 * exp(-depth / 5.5) * (0.35 + 0.65 * under) * (1.0 - full));
+
+    // ── Rim: a band of light inside the foot, and a hairline ─
+    float band = exp(-depth / 2.4) * 0.26 * under;
+    sgPaint(l, float3(1.0), band * presence * (1.0 - full));
+    float hair = exp(-sgSq(depth / 0.55)) * (0.12 + 0.27 * under) * mix(1.0,0.65,card);
+    sgGlow(l, float3(hair * presence * (1.0 - full)));
+
+    // ── Liquid Glass: a specular glint along the edge that faces the light,
+    // a fainter one opposite, and a soft brightening just inside the rim.
+    float2 key = normalize(kKeyLight);
+    float facing = pow(saturate(dot(nrm, key)), 2.0) + 0.45 * pow(saturate(dot(nrm, -key)), 3.0);
+    float glint = exp(-sgSq(depth / 1.1)) * facing;
+    float fresnel = exp(-depth / 7.0) * (0.05 + 0.05 * (1.0 - under));
+    sgGlow(l, float3(glint * 0.23 + fresnel) * presence * (1.0 - full));
+
+    // The ink and light go over the glass, which shows through where they
+    // don't hide it; the result is opaque inside the outline.
+    float transmit = 1.0 - saturate(l.a);
+    float3 glass = float3(0.0);
+    if (transmit > 0.001) glass = sgGlass(position, depth * S, nrm, card);
+    float shelf = smoothstep(-2.0, max(12.0, drop.w - light.z), y);
+    float shelfLift = clamp(uShelfLight, 0.0, 0.3) * shelf * mix(0.35, 0.7, card);
+    glass = mix(glass, float3(1.0), shelfLift);
+    float3 result = clamp(l.rgb + glass * transmit, 0.0, 1.0);
+    // Without captured pixels, render only the premultiplied glass coating.
+    // Android composites the untouched scene through the remaining alpha.
+    if (uHasBackdrop < 0.5) {
+        float3 coating = clamp(l.rgb + float3(shelfLift * transmit), 0.0, 1.0);
+        float coatingAlpha = clamp(max(l.a + shelfLift * transmit,
+            max(coating.r, max(coating.g, coating.b))), 0.0, 1.0);
+        result = coatingAlpha > 0.0001 ? coating / coatingAlpha : float3(0.0);
+        cover0 *= coatingAlpha;
+    }
+    // A card set into the glass: the glass stops round it, with a fine
+    // bright edge where it meets the card.
+    float holeOpen = uHoleStyle.y;
+    if (holeOpen > 0.001) {
+        float2 hc = uHole.xy + uHole.zw * 0.5;
+        float hr = min(uHoleStyle.x, min(uHole.z, uHole.w) * 0.5);
+        float2 hq = abs(position - hc) - uHole.zw * 0.5 + hr;
+        float hd = length(max(hq, 0.0)) + min(max(hq.x, hq.y), 0.0) - hr;
+        float inHole = (1.0 - smoothstep(-0.6, 0.6, hd)) * holeOpen;
+        float edge = exp(-sgSq((hd - 0.8) / 0.9)) * 0.22 * holeOpen;
+        result = clamp(result + edge, 0.0, 1.0);
+        cover0 *= 1.0 - inHole;
+    }
+    return half4(half3(result * cover0), half(cover0)) * uAlpha;
+}
